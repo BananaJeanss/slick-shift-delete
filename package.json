@@ -1,0 +1,13 @@
+{
+  "name": "slick-shift-delete",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Hold Shift while clicking Delete message in Slick to delete it without confirmation, like in Discord.",
+  "license": "MIT",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node --test test/*.test.mjs",
+    "check": "node scripts/build.mjs && node --test test/*.test.mjs"
+  }
+}
