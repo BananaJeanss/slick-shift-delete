@@ -150,6 +150,7 @@ function fixture(t, options = {}) {
   const calls = [];
   const closed = [];
   const logs = [];
+  const styles = [];
   const providers = [];
   const patches = new Map();
   const pendingEffects = [];
@@ -184,6 +185,9 @@ function fixture(t, options = {}) {
     signal: new AbortController().signal,
     onDocument() {
       return () => {};
+    },
+    setStyle(css, key) {
+      styles.push({ css, key });
     },
     patchComponent(name, replace) {
       patches.set(typeof name === 'string' ? name : (name.displayName ?? ''), replace);
@@ -274,6 +278,7 @@ function fixture(t, options = {}) {
     calls,
     closed,
     logs,
+    styles,
     patches,
     window: win,
     provider,
@@ -313,6 +318,15 @@ test('plugin metadata and build artifacts are valid', async (t) => {
   assert.match(userscript, /^\/\/ @match https:\/\/app\.slack\.com\/client$/m);
   assert.match(userscript, /^\/\/ @match https:\/\/app\.slack\.com\/client\/\*$/m);
   assert.match(userscript, /^\/\/ ==\/UserScript==$/m);
+});
+
+test('uses Slack’s destructive color for the quick delete button', (t) => {
+  const f = fixture(t);
+  const style = f.styles.find((entry) => entry.css.includes('[data-qa="slick_shift_delete"]'));
+  assert.ok(style);
+  assert.match(style.css, /var\(--dt_color-content-imp\)/);
+  assert.match(style.css, /button\[data-qa="slick_shift_delete"\] path/);
+  assert.match(style.css, /fill:\s*var\(--dt_color-content-imp\)/);
 });
 
 test('a normal Delete click still runs Slack’s confirmation path', (t) => {
@@ -546,6 +560,8 @@ test('falls back to an injected quick button on older builds without addToolbarA
   const button = dom.toolbar.querySelector('[data-qa="slick_shift_delete"]');
   assert.ok(button);
   assert.equal(button.getAttribute('aria-label'), 'Delete message');
+  assert.equal(button.style.color, 'var(--dt_color-content-imp)');
+  assert.equal(button.children[0].style.color, 'var(--dt_color-content-imp)');
   assert.ok(dom.group.children.indexOf(button.parentElement) < dom.group.children.indexOf(dom.more));
 
   button.click();

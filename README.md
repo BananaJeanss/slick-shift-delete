@@ -42,7 +42,7 @@ Open Shift Delete's settings in Slick's Preferences and change **Modifier key**.
 
 The plugin wraps `MAMenu`'s `onSelectAction`. When the configured modifier is held and the action is `delete_message`, it dispatches Slack's own delete thunk with the menu's `channelId`, `ts` and rollup timestamps, closes the menu, and returns `true` so Slack's confirmation handler is skipped. Every other click — including a normal Delete click — passes straight through unchanged.
 
-For the toolbar button, it tracks modifier state from key and pointer events (resetting on blur or a hidden tab) and patches `MessageActions` to subscribe to that state. While the modifier is held, it registers a `trash` toolbar action through Slick's `addToolbarActions` for messages written by the current user. Clicking it calls the same delete thunk. Older builds without `addToolbarActions` (such as Build 176) get the same button added to the hover toolbar directly.
+For the toolbar button, it tracks modifier state from key and pointer events (resetting on blur or a hidden tab) and patches `MessageActions` to subscribe to that state. While the modifier is held, it registers a `trash` toolbar action through Slick's `addToolbarActions` for messages written by the current user. Clicking it calls the same delete thunk. Older builds without `addToolbarActions` (such as Build 176) get the same button added to the hover toolbar directly. Its icon uses Slack's destructive color token, matching Delete in the expanded message menu.
 
 It bundles no dependencies, makes no network requests of its own, and only declares the `members`, `menu` and `redux` Slick APIs it uses.
 

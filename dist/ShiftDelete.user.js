@@ -14,6 +14,9 @@
 
   const DELETE_ACTION = 'delete_message';
   const QUICK_DELETE_ACTION = 'slick_shift_delete';
+  const QUICK_DELETE_CSS =
+    'button[data-qa="slick_shift_delete"], button[data-qa="slick_shift_delete"] svg, button[data-qa="slick_shift_delete"] path { color: var(--dt_color-content-imp) !important; } ' +
+    'button[data-qa="slick_shift_delete"] path { fill: var(--dt_color-content-imp) !important; }';
 
   function resolveModifier(value) {
     return value === 'alt' || value === 'control' || value === 'meta' ? value : 'shift';
@@ -87,6 +90,7 @@
       const React = globalThis.React;
       this.watchDocument(document);
       this.api.onDocument((doc) => this.watchDocument(doc));
+      if (typeof this.api.setStyle === 'function') this.api.setStyle(QUICK_DELETE_CSS, 'danger-color');
       if (typeof this.api.menu?.addToolbarActions === 'function') {
         this.api.menu.addToolbarActions((context) => this.toolbarActions(context));
         this.api.patchComponent(messageActionsMatcher, (Original) => (props) => {
@@ -164,10 +168,12 @@
       button.setAttribute('data-qa', QUICK_DELETE_ACTION);
       button.setAttribute('aria-label', 'Delete message');
       button.title = 'Delete message';
+      button.style.color = 'var(--dt_color-content-imp)';
       const icon = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
       icon.setAttribute('class', 'c-icon c-icon--medium');
       icon.setAttribute('viewBox', '0 0 20 20');
       icon.setAttribute('aria-hidden', 'true');
+      icon.style.color = 'var(--dt_color-content-imp)';
       icon.innerHTML =
         '<path fill="currentColor" d="M7.5 2h5l.5 1.5H16V5H4V3.5h3L7.5 2ZM5 6h10l-.7 11.1a1 1 0 0 1-1 .9H6.7a1 1 0 0 1-1-.9L5 6Zm3 2v7h1V8H8Zm3 0v7h1V8h-1Z"/>';
       button.appendChild(icon);
