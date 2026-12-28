@@ -19,10 +19,11 @@
     'button[data-qa="slick_shift_delete"], button[data-qa="slick_shift_delete"] svg, button[data-qa="slick_shift_delete"] path { color: var(--dt_color-content-imp) !important; } ' +
     'button[data-qa="slick_shift_delete"] path { fill: var(--dt_color-content-imp) !important; }';
   const SETTINGS_CSS = `
-    .slick-sd-key-editor { display: flex; flex-direction: column; gap: 8px; padding: 14px 16px; }
-    .slick-sd-key-title { font-weight: 700; font-size: 14px; color: inherit; }
-    .slick-sd-key-hint { margin: 0; color: var(--dt_color-content-sec, #9a9a9a); font-size: 13px; }
-    .slick-sd-key-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .slick-sd-key-editor { display: flex; align-items: center; gap: 16px; padding: 14px 16px; }
+    .slick-sd-key-text { flex: 1 1 auto; min-width: 0; }
+    .slick-sd-key-title { font-weight: 700; line-height: 22px; }
+    .slick-sd-key-hint { margin: 0; color: var(--dt_color-content-sec, #9a9a9a); font-size: 13px; line-height: 18px; overflow-wrap: anywhere; }
+    .slick-sd-key-row { flex: none; display: flex; align-items: center; justify-content: flex-end; gap: 8px; max-width: 100%; flex-wrap: wrap; }
     .slick-sd-key-button, .slick-sd-key-reset { height: 34px; padding: 0 12px; border-radius: 7px;
       border: 1px solid var(--dt_color-otl-ter, #fff2); background: none; color: inherit; cursor: pointer; font: inherit; font-size: 13px; }
     .slick-sd-key-button { display: inline-flex; align-items: center; justify-content: center; min-width: 96px; }
@@ -180,16 +181,27 @@
 
     return React.createElement(
       'div',
-      { className: 'slick-sd-key-editor' },
-      React.createElement('div', { className: 'slick-sd-key-title' }, 'Hold key'),
+      { className: 'slick-settings__field slick-sd-key-editor' },
       React.createElement(
-        'p',
-        { className: 'slick-sd-key-hint' },
-        'Hold this key to reveal the quick delete button and skip Slack’s delete confirmation.',
+        'div',
+        { className: 'slick-settings__field-text slick-sd-key-text' },
+        React.createElement('div', { className: 'slick-settings__field-label slick-sd-key-title' }, 'Hold key'),
+        React.createElement(
+          'div',
+          { className: 'slick-settings__field-description slick-sd-key-hint' },
+          'Hold this key to reveal the quick delete button and skip Slack’s delete confirmation.',
+        ),
+        recording
+          ? React.createElement(
+              'div',
+              { className: 'slick-settings__field-description slick-sd-key-hint' },
+              'Press any key. Escape cancels.',
+            )
+          : null,
       ),
       React.createElement(
         'div',
-        { className: 'slick-sd-key-row' },
+        { className: 'slick-settings__field-control slick-sd-key-row' },
         React.createElement(
           'button',
           {
@@ -233,9 +245,6 @@
           'Reset to Shift',
         ),
       ),
-      recording
-        ? React.createElement('p', { className: 'slick-sd-key-hint' }, 'Press any key. Escape cancels.')
-        : null,
     );
   }
 
