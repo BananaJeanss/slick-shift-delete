@@ -1,6 +1,6 @@
 # Shift Delete — a Slick plugin
 
-Hold **Shift** while clicking **Delete** in Slick's message actions menu to delete the message immediately, without Slack's confirmation dialog — the same modifier trick Discord uses. A normal click still asks for confirmation.
+Hold **Shift** and click **Delete** in Slick's message actions menu, or click the trash button that appears in the message toolbar while Shift is held, to delete the message immediately without Slack's confirmation dialog — the same modifier trick Discord uses. A normal Delete click still asks for confirmation.
 
 ## Install
 
@@ -29,21 +29,28 @@ in Violentmonkey next to Slick.
 ## Usage
 
 - **Click Delete** — Slack's normal confirmation dialog.
-- **Shift + click Delete** — deletes immediately.
+- **Hold Shift + click Delete** — deletes immediately.
+- **Hold Shift while hovering one of your messages** — a trash button appears in the message toolbar; click it to delete immediately. It only appears on your own messages.
 
-This works with Slick's stock message menu, with [Better Message Menu](https://github.com/3kh0/slick)'s large Delete button, and anywhere else Slack renders the same `delete_message` action through `MAMenu` (channels, DMs, threads, search results and join/leave rollups). The delete itself uses Slack's own `animateAndDeleteMessageApi` thunk, so permissions, optimistic UI, rollup deletion and failure dialogs behave exactly like Slack's confirmation flow. No settings are needed.
+This works with Slick's stock message menu, [Better Message Menu](https://github.com/3kh0/slick)'s large Delete button, and anywhere else Slack renders the same `delete_message` action through `MAMenu`. The delete uses Slack's own `animateAndDeleteMessageApi` thunk, so permissions, optimistic UI, rollup deletion and failure dialogs match Slack's confirmation flow.
+
+### Choose the key
+
+Open Shift Delete's settings in Slick's Preferences and change **Modifier key**. The default is **Shift**; **Alt / Option**, **Ctrl**, and **Cmd / Meta** are also available. Changes apply immediately to both the Delete menu shortcut and the toolbar trash button.
 
 ## How it works
 
-Slack's `MAMenu` calls `onSelectAction(event, { id }, context)` and, when that returns a truthy value, skips its built-in handler (which opens the confirmation dialog). The plugin wraps that prop and checks for `event.shiftKey` plus a `delete_message` action. When both match, it dispatches Slack's own delete thunk with the menu's `channelId`, `ts` and rollup timestamps, closes the menu, and returns `true`. Every other click — including a normal Delete click — is passed straight through to the original handler untouched.
+The plugin wraps `MAMenu`'s `onSelectAction`. When the configured modifier is held and the action is `delete_message`, it dispatches Slack's own delete thunk with the menu's `channelId`, `ts` and rollup timestamps, closes the menu, and returns `true` so Slack's confirmation handler is skipped. Every other click — including a normal Delete click — passes straight through unchanged.
 
-It bundles no dependencies, adds no DOM listeners, makes no network requests of its own, and only declares the `redux` Slick API it uses.
+For the toolbar button, it tracks modifier state from key and pointer events (resetting on blur or a hidden tab) and patches `MessageActions` to subscribe to that state. While the modifier is held, it registers a `trash` toolbar action through Slick's `addToolbarActions` for messages written by the current user. Clicking it calls the same delete thunk. Older builds without `addToolbarActions` (such as Build 176) get the same button added to the hover toolbar directly.
+
+It bundles no dependencies, makes no network requests of its own, and only declares the `members`, `menu` and `redux` Slick APIs it uses.
 
 ## Files
 
 - `src/ShiftDelete.js` — plugin source in Slick's single-file user plugin format
 - `scripts/build.mjs` — zero-dependency build; writes `dist/ShiftDelete.js` and `dist/ShiftDelete.user.js`
-- `test/plugin.test.mjs` — `node:test` coverage for normal clicks, Shift+Delete, other actions, rollups, fallbacks and errors
+- `test/plugin.test.mjs` — `node:test` coverage for normal clicks, Shift+Delete, configured keys, the quick toolbar action, rollups, fallbacks and errors
 - `dist/` — built installable files, committed so Slick can install them by URL
 
 ## Develop

@@ -7,137 +7,343 @@ import { fileURLToPath } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const distFile = path.join(root, 'dist', 'ShiftDelete.js');
 const userFile = path.join(root, 'dist', 'ShiftDelete.user.js');
+const source = await readFile(distFile, 'utf8');
+const userscript = await readFile(userFile, 'utf8');
 
-let source;
+const CHANNEL = 'C123';
+const TS = '1700000000.000100';
+const SELF = 'U1';
 
 class StubSlickPlugin {
   static settings = {};
   constructor(api, config) {
     this.api = api;
     this.config = config;
-    this.logs = [];
   }
   start() {}
-  log(...args) {
-    this.logs.push(args);
-  }
+  log() {}
 }
 
-async function createHarness({ dispatchResult } = {}) {
-  source ??= await readFile(distFile, 'utf8');
+function eventTarget() {
+  const listeners = new Map();
+  return {
+    addEventListener(type, listener) {
+      let set = listeners.get(type);
+      if (!set) listeners.set(type, (set = new Set()));
+      set.add(listener);
+    },
+    removeEventListener(type, listener) {
+      listeners.get(type)?.delete(listener);
+    },
+    dispatch(type, event = {}) {
+      for (const listener of listeners.get(type) ?? []) listener({ type, ...event });
+    },
+  };
+}
+
+const modifiers = (key) => ({
+  shiftKey: key === 'shift',
+  altKey: key === 'alt',
+  ctrlKey: key === 'control',
+  metaKey: key === 'meta',
+});
+
+function fakeElement(tag, ownerDocument) {
+  const el = {
+    tagName: tag.toUpperCase(),
+    className: '',
+    attributes: {},
+    children: [],
+    parentElement: null,
+    listeners: new Map(),
+    innerHTML: '',
+    style: {},
+    ownerDocument,
+    setAttribute(name, value) {
+      this.attributes[name] = String(value);
+    },
+    getAttribute(name) {
+      return this.attributes[name] ?? null;
+    },
+    addEventListener(type, listener) {
+      let set = this.listeners.get(type);
+      if (!set) this.listeners.set(type, (set = new Set()));
+      set.add(listener);
+    },
+    removeEventListener(type, listener) {
+      this.listeners.get(type)?.delete(listener);
+    },
+    appendChild(child) {
+      if (child.parentElement) child.remove();
+      this.children.push(child);
+      child.parentElement = this;
+      return child;
+    },
+    insertBefore(child, reference) {
+      if (child.parentElement) child.remove();
+      const index = this.children.indexOf(reference);
+      if (index < 0) return this.appendChild(child);
+      this.children.splice(index, 0, child);
+      child.parentElement = this;
+      return child;
+    },
+    remove() {
+      if (!this.parentElement) return;
+      const index = this.parentElement.children.indexOf(this);
+      if (index >= 0) this.parentElement.children.splice(index, 1);
+      this.parentElement = null;
+    },
+    get lastElementChild() {
+      return this.children.at(-1) ?? null;
+    },
+    querySelector(selector) {
+      return this.querySelectorAll(selector)[0] ?? null;
+    },
+    querySelectorAll(selector) {
+      const out = [];
+      const visit = (node) => {
+        for (const child of node.children) {
+          if (selector.startsWith('.') && String(child.className).split(/\s+/).includes(selector.slice(1))) {
+            out.push(child);
+          } else if (
+            selector.startsWith('[data-qa="') &&
+            child.getAttribute('data-qa') === selector.slice(10, -2)
+          ) {
+            out.push(child);
+          }
+          visit(child);
+        }
+      };
+      visit(this);
+      return out;
+    },
+    click() {
+      for (const listener of [...(this.listeners.get('click') ?? [])]) {
+        listener({ preventDefault() {}, stopPropagation() {} });
+      }
+    },
+  };
+  return el;
+}
+
+function fakeToolbarHost() {
+  const doc = {
+    createElement: (tag) => fakeElement(tag, doc),
+    createElementNS: (_namespace, tag) => fakeElement(tag, doc),
+  };
+  const host = fakeElement('span', doc);
+  const toolbar = fakeElement('div', doc);
+  toolbar.className = 'c-message_actions__container c-message__actions';
+  const group = fakeElement('div', doc);
+  group.className = 'c-message_actions__group';
+  group.setAttribute('data-qa', 'message-actions');
+  const more = fakeElement('button', doc);
+  more.setAttribute('data-qa', 'more_message_actions');
+  group.appendChild(more);
+  toolbar.appendChild(group);
+  host.appendChild(toolbar);
+  return { host, toolbar, group, more };
+}
+
+function fixture(t, options = {}) {
+  const dispatched = [];
+  const calls = [];
+  const closed = [];
+  const logs = [];
+  const providers = [];
+  const patches = new Map();
+  const pendingEffects = [];
+  let effectCleanups = [];
+  const fallback = options.toolbarApi === false;
+  const win = eventTarget();
+  const doc = { ...eventTarget(), defaultView: win, hidden: false };
+  let storeUses = 0;
+
+  class Store {
+    constructor(value) {
+      this.value = value;
+    }
+    get = () => this.value;
+    set = (value) => {
+      this.value = value;
+    };
+    use = () => {
+      storeUses++;
+      return this.value;
+    };
+  }
+
+  const currentUserId =
+    options.currentUserId === null ? undefined : (options.currentUserId ?? SELF);
+  const messages = options.messages ?? {
+    [CHANNEL]: { [TS]: { user: options.messageUser ?? SELF } },
+  };
+  const state = { bootData: { user_id: currentUserId }, messages };
+  const api = {
+    Store,
+    signal: new AbortController().signal,
+    onDocument() {
+      return () => {};
+    },
+    patchComponent(name, replace) {
+      patches.set(typeof name === 'string' ? name : (name.displayName ?? ''), replace);
+      return () => {};
+    },
+    menu: fallback
+      ? { addMessageActions: () => () => {} }
+      : {
+          addToolbarActions(provider) {
+            providers.push(provider);
+            return () => {};
+          },
+        },
+    members: {
+      getCurrentMemberId: () => currentUserId,
+    },
+    redux: {
+      getStore: () => ({ getState: () => state }),
+      dispatchThunk(name, args) {
+        dispatched.push({ name, args });
+        return options.dispatch ? options.dispatch() : Promise.resolve();
+      },
+    },
+  };
+
   const queue = [];
-  const React = { createElement: (type, props) => ({ type, props }) };
-  new Function('globalThis', source)({ __slickPlugins: queue, React });
+  const React = {
+    createElement: (type, props, ...children) => {
+      const nextProps = {
+        ...(props ?? {}),
+        ...(children.length ? { children: children.length === 1 ? children[0] : children } : {}),
+      };
+      if (fallback && type === 'span' && nextProps.ref && options.fallbackHost) {
+        nextProps.ref.current = options.fallbackHost;
+      }
+      return { type, props: nextProps };
+    },
+    useRef: (initial) => ({ current: initial }),
+    useLayoutEffect: (effect) => {
+      pendingEffects.push(effect);
+    },
+  };
+  new Function('globalThis', 'document', source)({ __slickPlugins: queue, React }, doc);
   assert.equal(queue.length, 1, 'plugin file must push exactly one factory');
   const PluginClass = queue[0](() => ({ __esModule: true, SlickPlugin: StubSlickPlugin }));
   assert.equal(typeof PluginClass, 'function');
 
-  const dispatched = [];
-  let patch;
-  const api = {
-    patchComponent(matcher, replacer) {
-      patch = { matcher, replacer };
-      return () => {};
-    },
-    redux: {
-      dispatchThunk(name, args) {
-        dispatched.push({ name, args });
-        return dispatchResult ? dispatchResult() : Promise.resolve();
-      },
-    },
-  };
-  const plugin = new PluginClass(api, { enabled: true });
+  const plugin = new PluginClass(api, options.config ?? {});
+  plugin.log = (...args) => logs.push(args);
   plugin.start();
-  assert.equal(patch?.matcher, 'MAMenu');
 
-  const Original = function Original() {};
-  const Wrapped = patch.replacer(Original);
-  const render = (props) => {
-    const element = Wrapped(props);
-    assert.equal(element.type, Original);
+  const original = (event, action, ...rest) => {
+    calls.push([event, action, ...rest]);
+    return 'delegated';
+  };
+  const props = {
+    channelId: CHANNEL,
+    ts: TS,
+    onSelectAction: original,
+    onTriggerClose: (event) => closed.push(event),
+    ...options.props,
+  };
+  const render = (name, nextProps) => {
+    const patch = patches.get(name);
+    assert.ok(patch, `plugin should patch ${name}`);
+    for (const cleanup of effectCleanups.splice(0)) cleanup?.();
+    const rendered = patch(original)(nextProps);
+    let element = rendered;
+    if (element?.type === 'span') {
+      const child = Array.isArray(element.props?.children)
+        ? element.props.children.find((node) => node?.type === original)
+        : element.props?.children;
+      if (child?.type === original) element = child;
+    }
+    assert.equal(element.type, original);
+    for (const effect of pendingEffects.splice(0)) {
+      const cleanup = effect();
+      if (typeof cleanup === 'function') effectCleanups.push(cleanup);
+    }
     return element.props;
   };
-  return { PluginClass, plugin, dispatched, render };
-}
-
-function makeProps(overrides = {}) {
-  const nativeCalls = [];
-  const closed = [];
-  const props = {
-    channelId: 'C123',
-    ts: '1700000000.000100',
-    onSelectAction(event, action, ...rest) {
-      nativeCalls.push([event, action, ...rest]);
-      return false;
-    },
-    onTriggerClose(event) {
-      closed.push(event);
-    },
-    ...overrides,
+  const provider = providers[0];
+  if (!fallback) assert.ok(provider, 'plugin should register a toolbar action provider');
+  return {
+    Plugin: PluginClass,
+    plugin,
+    dispatched,
+    calls,
+    closed,
+    logs,
+    patches,
+    window: win,
+    provider,
+    storeUses: () => storeUses,
+    renderMenu: (nextProps = props) => render('MAMenu', nextProps),
+    renderToolbar: (nextProps = {}) => render('MessageActions', nextProps),
   };
-  return { props, nativeCalls, closed };
 }
 
-test('plugin metadata and build artifacts are valid', async () => {
-  const { PluginClass } = await createHarness();
-  assert.equal(PluginClass.id, 'ShiftDelete');
-  assert.equal(PluginClass.pluginName, 'Shift Delete');
-  assert.equal(PluginClass.category, 'messages');
-  assert.equal(PluginClass.defaultEnabled, true);
-  assert.deepEqual(PluginClass.requiredAPIs, ['redux']);
-  assert.match(PluginClass.description, /Shift/);
+test('plugin metadata and build artifacts are valid', async (t) => {
+  const f = fixture(t);
+  assert.equal(f.Plugin.id, 'ShiftDelete');
+  assert.equal(f.Plugin.pluginName, 'Shift Delete');
+  assert.equal(f.Plugin.category, 'messages');
+  assert.equal(f.Plugin.defaultEnabled, true);
+  assert.deepEqual(f.Plugin.requiredAPIs, ['members', 'menu', 'redux']);
+  assert.deepEqual(f.Plugin.liveSettings, ['key']);
+  assert.equal(f.Plugin.settings.key.default, 'shift');
+  assert.deepEqual(
+    f.Plugin.settings.key.options.map((option) => option.value),
+    ['shift', 'alt', 'control', 'meta'],
+  );
 
-  const js = await readFile(distFile, 'utf8');
-  const user = await readFile(userFile, 'utf8');
-  const [firstLine] = js.split('\n', 1);
+  const [firstLine] = source.split('\n', 1);
   assert.ok(firstLine.startsWith('// slick-plugin '));
   const meta = JSON.parse(firstLine.slice('// slick-plugin '.length));
   assert.deepEqual(meta, {
-    id: PluginClass.id,
-    name: PluginClass.pluginName,
-    description: PluginClass.description,
+    id: f.Plugin.id,
+    name: f.Plugin.pluginName,
+    description: f.Plugin.description,
   });
-  assert.deepEqual([...js.matchAll(/require\((['"])(.*?)\1\)/g)].map((match) => match[2]), ['$slick']);
+  assert.deepEqual([...source.matchAll(/require\((['"])(.*?)\1\)/g)].map((match) => match[2]), ['$slick']);
 
-  assert.match(user, /^\/\/ ==UserScript==\n/);
-  assert.match(user, /^\/\/ @name Slick: Shift Delete$/m);
-  assert.match(user, /^\/\/ @namespace slick-plugin\/ShiftDelete$/m);
-  assert.match(user, /^\/\/ @match https:\/\/app\.slack\.com\/client$/m);
-  assert.match(user, /^\/\/ @match https:\/\/app\.slack\.com\/client\/\*$/m);
-  assert.match(user, /^\/\/ ==\/UserScript==$/m);
+  assert.match(userscript, /^\/\/ ==UserScript==\n/);
+  assert.match(userscript, /^\/\/ @name Slick: Shift Delete$/m);
+  assert.match(userscript, /^\/\/ @namespace slick-plugin\/ShiftDelete$/m);
+  assert.match(userscript, /^\/\/ @match https:\/\/app\.slack\.com\/client$/m);
+  assert.match(userscript, /^\/\/ @match https:\/\/app\.slack\.com\/client\/\*$/m);
+  assert.match(userscript, /^\/\/ ==\/UserScript==$/m);
 });
 
-test('a normal Delete click still runs Slack’s confirmation path', async () => {
-  const { dispatched, render } = await createHarness();
-  const { props, nativeCalls, closed } = makeProps();
-  const rendered = render(props);
-  const event = { shiftKey: false };
+test('a normal Delete click still runs Slack’s confirmation path', (t) => {
+  const f = fixture(t);
+  const { onSelectAction } = f.renderMenu();
+  const event = modifiers(null);
   const action = { id: 'delete_message' };
-  const context = { channelId: 'C123', ts: '1700000000.000100' };
+  const context = { channelId: CHANNEL, ts: TS };
 
-  assert.equal(rendered.onSelectAction(event, action, context), false);
-  assert.deepEqual(nativeCalls, [[event, action, context]]);
-  assert.equal(dispatched.length, 0);
-  assert.equal(closed.length, 0);
+  assert.equal(onSelectAction(event, action, context), 'delegated');
+  assert.deepEqual(f.calls, [[event, action, context]]);
+  assert.deepEqual(f.dispatched, []);
+  assert.deepEqual(f.closed, []);
 });
 
-test('Shift + Delete deletes through Slack’s thunk and closes the menu', async () => {
-  const { dispatched, render } = await createHarness();
-  const { props, nativeCalls, closed } = makeProps();
-  const rendered = render(props);
-  const event = { shiftKey: true };
+test('Shift + Delete deletes through Slack’s thunk and closes the menu', (t) => {
+  const f = fixture(t);
+  const { onSelectAction } = f.renderMenu();
+  const event = modifiers('shift');
   const action = { id: 'delete_message', uiElement: 609 };
-  const context = { channelId: 'C123', ts: '1700000000.000100', rollup: undefined };
+  const context = { channelId: CHANNEL, ts: TS, rollup: undefined };
 
-  assert.equal(rendered.onSelectAction(event, action, context), true);
-  assert.equal(nativeCalls.length, 0);
-  assert.deepEqual(closed, [event]);
-  assert.deepEqual(dispatched, [
+  assert.equal(onSelectAction(event, action, context), true);
+  assert.deepEqual(f.calls, []);
+  assert.deepEqual(f.closed, [event]);
+  assert.deepEqual(f.dispatched, [
     {
       name: 'animateAndDeleteMessageApi',
       args: {
-        channelId: 'C123',
-        ts: '1700000000.000100',
+        channelId: CHANNEL,
+        ts: TS,
         deleteThread: false,
         rollupTimestamps: [],
       },
@@ -145,99 +351,217 @@ test('Shift + Delete deletes through Slack’s thunk and closes the menu', async
   ]);
 });
 
-test('Shift does not change any other message action', async () => {
-  const { dispatched, render } = await createHarness();
-  const { props, nativeCalls, closed } = makeProps();
-  const rendered = render(props);
-  const event = { shiftKey: true };
+test('Shift does not change other message actions', (t) => {
+  const f = fixture(t);
+  const { onSelectAction } = f.renderMenu();
+  const event = modifiers('shift');
   const action = { id: 'edit_message' };
-  const context = { channelId: 'C123', ts: '1700000000.000100' };
+  const context = { channelId: CHANNEL, ts: TS };
 
-  assert.equal(rendered.onSelectAction(event, action, context), false);
-  assert.deepEqual(nativeCalls, [[event, action, context]]);
-  assert.equal(dispatched.length, 0);
-  assert.equal(closed.length, 0);
+  assert.equal(onSelectAction(event, action, context), 'delegated');
+  assert.deepEqual(f.calls, [[event, action, context]]);
+  assert.deepEqual(f.dispatched, []);
+  assert.deepEqual(f.closed, []);
 });
 
-test('uses menu context, handles data-qa, and mirrors rollup timestamps', async () => {
-  const { dispatched, render } = await createHarness();
-  const { props, nativeCalls } = makeProps({ channelId: 'CPROP', ts: '0.1' });
-  const rendered = render(props);
+test('uses menu context, accepts data-qa, and passes sorted rollup timestamps', (t) => {
+  const f = fixture(t);
+  const { onSelectAction } = f.renderMenu();
   const context = {
     channelId: 'CCTX',
     ts: '2.3',
     rollup: {
       first: { timestamps: ['3', '1'] },
-      second: { timestamps: ['2'] },
+      second: { timestamps: ['2', '', 'bad'] },
       empty: {},
+      broken: { timestamps: 'nope' },
     },
   };
 
-  assert.equal(rendered.onSelectAction({ shiftKey: true }, { 'data-qa': 'delete_message' }, context), true);
-  assert.equal(nativeCalls.length, 0);
-  assert.deepEqual(dispatched, [
+  assert.equal(onSelectAction(modifiers('shift'), { 'data-qa': 'delete_message' }, context), true);
+  assert.deepEqual(f.calls, []);
+  assert.deepEqual(f.dispatched, [
     {
       name: 'animateAndDeleteMessageApi',
       args: {
         channelId: 'CCTX',
         ts: '2.3',
         deleteThread: false,
-        rollupTimestamps: ['1', '2', '3'],
+        rollupTimestamps: ['1', '2', '3', 'bad'],
       },
     },
   ]);
 });
 
-test('falls back to MAMenu props when context fields are missing', async () => {
-  const { dispatched, render } = await createHarness();
-  const { props, nativeCalls } = makeProps();
-  const rendered = render(props);
+test('falls back to menu props when context fields are missing', (t) => {
+  const f = fixture(t, { props: { rollup: { first: { timestamps: ['2', '1'] } } } });
+  const { onSelectAction } = f.renderMenu();
 
-  assert.equal(rendered.onSelectAction({ shiftKey: true }, { id: 'delete_message' }, {}), true);
-  assert.equal(nativeCalls.length, 0);
-  assert.deepEqual(dispatched[0].args, {
-    channelId: 'C123',
-    ts: '1700000000.000100',
-    deleteThread: false,
-    rollupTimestamps: [],
-  });
+  assert.equal(onSelectAction(modifiers('shift'), { id: 'delete_message' }, {}), true);
+  assert.deepEqual(f.calls, []);
+  assert.deepEqual(f.dispatched, [
+    {
+      name: 'animateAndDeleteMessageApi',
+      args: {
+        channelId: CHANNEL,
+        ts: TS,
+        deleteThread: false,
+        rollupTimestamps: ['1', '2'],
+      },
+    },
+  ]);
 });
 
-test('delegates when the message channel or timestamp is missing', async () => {
-  const { dispatched, render } = await createHarness();
-  const { props, nativeCalls, closed } = makeProps({ channelId: '', ts: undefined });
-  const rendered = render(props);
-  const event = { shiftKey: true };
+test('delegates when the message channel or timestamp is missing', (t) => {
+  const f = fixture(t, { props: { channelId: '', ts: undefined } });
+  const { onSelectAction } = f.renderMenu();
+  const event = modifiers('shift');
   const action = { id: 'delete_message' };
 
-  assert.equal(rendered.onSelectAction(event, action, {}), false);
-  assert.deepEqual(nativeCalls, [[event, action, {}]]);
-  assert.equal(dispatched.length, 0);
-  assert.equal(closed.length, 0);
+  assert.equal(onSelectAction(event, action, {}), 'delegated');
+  assert.deepEqual(f.calls, [[event, action, {}]]);
+  assert.deepEqual(f.dispatched, []);
+  assert.deepEqual(f.closed, []);
 });
 
-test('delegates safely when no original onSelectAction is supplied', async () => {
-  const { dispatched, render } = await createHarness();
-  const { props } = makeProps({ onSelectAction: undefined });
-  const rendered = render(props);
+test('delegates safely when no original onSelectAction is supplied', (t) => {
+  const f = fixture(t, { props: { onSelectAction: undefined } });
+  const { onSelectAction } = f.renderMenu();
 
-  assert.equal(rendered.onSelectAction({ shiftKey: false }, { id: 'delete_message' }, {}), undefined);
-  assert.equal(dispatched.length, 0);
-  assert.equal(rendered.onSelectAction({ shiftKey: true }, { id: 'delete_message' }, {}), true);
-  assert.equal(dispatched.length, 1);
+  assert.equal(onSelectAction(modifiers(null), { id: 'delete_message' }, {}), undefined);
+  assert.deepEqual(f.dispatched, []);
+  assert.equal(onSelectAction(modifiers('shift'), { id: 'delete_message' }, {}), true);
+  assert.equal(f.dispatched.length, 1);
 });
 
-test('a rejected delete is logged instead of becoming an unhandled rejection', async () => {
-  const { plugin, dispatched, render } = await createHarness({
-    dispatchResult: () => Promise.reject(new Error('boom')),
-  });
-  const { props } = makeProps();
-  const rendered = render(props);
+test('logs a failed delete instead of becoming an unhandled rejection', async (t) => {
+  const f = fixture(t, { dispatch: () => Promise.reject(new Error('boom')) });
+  const { onSelectAction } = f.renderMenu();
 
-  assert.equal(rendered.onSelectAction({ shiftKey: true }, { id: 'delete_message' }, {}), true);
-  assert.equal(dispatched.length, 1);
+  assert.equal(onSelectAction(modifiers('shift'), { id: 'delete_message' }, {}), true);
+  assert.equal(f.dispatched.length, 1);
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(plugin.logs.length, 1);
-  assert.equal(plugin.logs[0][0], 'shift delete failed');
-  assert.match(String(plugin.logs[0][1]), /boom/);
+  assert.equal(f.logs.length, 1);
+  assert.equal(f.logs[0][0], 'could not delete message');
+  assert.match(String(f.logs[0][1]), /boom/);
+});
+
+test('patches MAMenu and keeps MessageActions subscribed to held state', (t) => {
+  const f = fixture(t);
+  assert.deepEqual([...f.patches.keys()].toSorted(), ['MAMenu', 'MessageActions']);
+  const props = f.renderToolbar({ messageContainerType: 'Channel', marker: 1 });
+  assert.equal(props.marker, 1);
+  assert.ok(f.storeUses() > 0);
+});
+
+test('adds a trash quick action only while the modifier is held', (t) => {
+  const f = fixture(t);
+  const context = { channelId: CHANNEL, ts: TS };
+  assert.deepEqual(f.provider(context), []);
+
+  f.window.dispatch('keydown', modifiers('shift'));
+  const actions = f.provider(context);
+  assert.equal(actions.length, 1);
+  assert.deepEqual(
+    { id: actions[0].id, name: actions[0].name, icon: actions[0].icon },
+    { id: 'slick_shift_delete', name: 'Delete message', icon: 'trash' },
+  );
+  actions[0].onSelect();
+  assert.deepEqual(f.dispatched, [
+    {
+      name: 'animateAndDeleteMessageApi',
+      args: {
+        channelId: CHANNEL,
+        ts: TS,
+        deleteThread: false,
+        rollupTimestamps: [],
+      },
+    },
+  ]);
+
+  f.window.dispatch('keyup', modifiers(null));
+  assert.deepEqual(f.provider(context), []);
+});
+
+test('uses the configured modifier key for menu and quick delete', (t) => {
+  const f = fixture(t, { config: { key: 'alt' } });
+  const context = { channelId: CHANNEL, ts: TS };
+
+  f.window.dispatch('keydown', modifiers('shift'));
+  assert.deepEqual(f.provider(context), []);
+  f.window.dispatch('keydown', modifiers('alt'));
+  assert.equal(f.provider(context).length, 1);
+  f.window.dispatch('keyup', modifiers(null));
+  assert.deepEqual(f.provider(context), []);
+  f.window.dispatch('pointermove', modifiers('alt'));
+  assert.equal(f.provider(context).length, 1);
+  f.window.dispatch('blur');
+  assert.deepEqual(f.provider(context), []);
+
+  const { onSelectAction } = f.renderMenu();
+  const action = { id: 'delete_message' };
+  assert.equal(onSelectAction(modifiers('shift'), action, context), 'delegated');
+  assert.equal(f.dispatched.length, 0);
+  assert.equal(onSelectAction(modifiers('alt'), action, context), true);
+  assert.equal(f.dispatched.length, 1);
+});
+
+test('hides the quick action for other people’s messages', (t) => {
+  const f = fixture(t, { messageUser: 'U2' });
+  f.window.dispatch('keydown', modifiers('shift'));
+  assert.deepEqual(f.provider({ channelId: CHANNEL, ts: TS }), []);
+});
+
+test('hides the quick action when the message is not loaded', (t) => {
+  const f = fixture(t, { messages: {} });
+  f.window.dispatch('keydown', modifiers('shift'));
+  assert.deepEqual(f.provider({ channelId: CHANNEL, ts: TS }), []);
+});
+
+test('hides the quick action when the current user is unknown', (t) => {
+  const f = fixture(t, { currentUserId: null });
+  f.window.dispatch('keydown', modifiers('shift'));
+  assert.deepEqual(f.provider({ channelId: CHANNEL, ts: TS }), []);
+});
+
+test('resets held state when the key setting changes', (t) => {
+  const f = fixture(t);
+  const context = { channelId: CHANNEL, ts: TS };
+  f.window.dispatch('keydown', modifiers('shift'));
+  assert.equal(f.provider(context).length, 1);
+  f.plugin.onSettingsChange();
+  assert.deepEqual(f.provider(context), []);
+});
+
+test('falls back to an injected quick button on older builds without addToolbarActions', (t) => {
+  const dom = fakeToolbarHost();
+  const f = fixture(t, { toolbarApi: false, fallbackHost: dom.host });
+  assert.deepEqual([...f.patches.keys()].toSorted(), ['MAMenu', 'MessageActions']);
+
+  f.window.dispatch('keydown', modifiers('shift'));
+  f.renderToolbar({ channelId: CHANNEL, ts: TS, userId: 'U2', currentUserId: SELF, marker: 1 });
+  assert.equal(dom.toolbar.querySelector('[data-qa="slick_shift_delete"]'), null);
+
+  f.renderToolbar({ channelId: CHANNEL, ts: TS, userId: SELF, currentUserId: SELF, marker: 1 });
+  const button = dom.toolbar.querySelector('[data-qa="slick_shift_delete"]');
+  assert.ok(button);
+  assert.equal(button.getAttribute('aria-label'), 'Delete message');
+  assert.ok(dom.group.children.indexOf(button.parentElement) < dom.group.children.indexOf(dom.more));
+
+  button.click();
+  assert.deepEqual(f.dispatched, [
+    {
+      name: 'animateAndDeleteMessageApi',
+      args: {
+        channelId: CHANNEL,
+        ts: TS,
+        deleteThread: false,
+        rollupTimestamps: [],
+      },
+    },
+  ]);
+
+  f.window.dispatch('keyup', modifiers(null));
+  f.renderToolbar({ channelId: CHANNEL, ts: TS, userId: SELF, currentUserId: SELF, marker: 1 });
+  assert.equal(dom.toolbar.querySelector('[data-qa="slick_shift_delete"]'), null);
 });
