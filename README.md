@@ -36,13 +36,13 @@ This works with Slick's stock message menu, [Better Message Menu](https://github
 
 ### Choose the key
 
-Open Shift Delete's settings in Slick's Preferences and change **Modifier key**. The default is **Shift**; **Alt / Option**, **Ctrl**, and **Cmd / Meta** are also available. Changes apply immediately to both the Delete menu shortcut and the toolbar trash button.
+Open Shift Delete's settings in Slick's Preferences and click **Hold key**, then press the key you want to hold: **Shift**, **Alt / Option**, **Ctrl**, **Cmd / Meta**, or another key such as `4`, a letter, or a function key. While recording, keystrokes go to the recorder instead of typing into a text field or triggering Slack shortcuts; **Escape** cancels, and **Reset to Shift** restores the default. Changes apply immediately to both the Delete menu shortcut and the toolbar trash button.
 
 ## How it works
 
-The plugin wraps `MAMenu`'s `onSelectAction`. When the configured modifier is held and the action is `delete_message`, it dispatches Slack's own delete thunk with the menu's `channelId`, `ts` and rollup timestamps, closes the menu, and returns `true` so Slack's confirmation handler is skipped. Every other click — including a normal Delete click — passes straight through unchanged.
+The plugin wraps `MAMenu`'s `onSelectAction`. When the configured key is held and the action is `delete_message`, it dispatches Slack's own delete thunk with the menu's `channelId`, `ts` and rollup timestamps, closes the menu, and returns `true` so Slack's confirmation handler is skipped. Every other click — including a normal Delete click — passes straight through unchanged.
 
-For the toolbar button, it tracks modifier state from key and pointer events (resetting on blur or a hidden tab) and patches `MessageActions` to subscribe to that state. While the modifier is held, it registers a `trash` toolbar action through Slick's `addToolbarActions` for messages written by the current user. Clicking it calls the same delete thunk. Older builds without `addToolbarActions` (such as Build 176) get the same button added to the hover toolbar directly. Its icon uses Slack's destructive color token, matching Delete in the expanded message menu.
+For the toolbar button, it tracks the hold key from key and pointer events (resetting on blur or a hidden tab) and patches `MessageActions` to subscribe to that state. While the key is held, it registers a `trash` toolbar action through Slick's `addToolbarActions` for messages written by the current user. Clicking it calls the same delete thunk. Older builds without `addToolbarActions` (such as Build 176) get the same button added to the hover toolbar directly. Its icon uses Slack's destructive color token, matching Delete in the expanded message menu.
 
 It bundles no dependencies, makes no network requests of its own, and only declares the `members`, `menu` and `redux` Slick APIs it uses.
 

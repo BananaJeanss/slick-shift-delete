@@ -151,6 +151,8 @@ function fixture(t, options = {}) {
   const closed = [];
   const logs = [];
   const styles = [];
+  const panels = [];
+  const savedSettings = [];
   const providers = [];
   const patches = new Map();
   const pendingEffects = [];
@@ -188,6 +190,16 @@ function fixture(t, options = {}) {
     },
     setStyle(css, key) {
       styles.push({ css, key });
+    },
+    settings: {
+      panel(render) {
+        panels.push(render);
+        return () => {};
+      },
+      set(key, value) {
+        savedSettings.push({ key, value });
+        return Promise.resolve();
+      },
     },
     patchComponent(name, replace) {
       patches.set(typeof name === 'string' ? name : (name.displayName ?? ''), replace);
@@ -279,6 +291,8 @@ function fixture(t, options = {}) {
     closed,
     logs,
     styles,
+    panels,
+    savedSettings,
     patches,
     window: win,
     provider,
@@ -296,11 +310,10 @@ test('plugin metadata and build artifacts are valid', async (t) => {
   assert.equal(f.Plugin.defaultEnabled, true);
   assert.deepEqual(f.Plugin.requiredAPIs, ['members', 'menu', 'redux']);
   assert.deepEqual(f.Plugin.liveSettings, ['key']);
+  assert.equal(f.Plugin.settings.key.type, 'text');
+  assert.equal(f.Plugin.settings.key.hidden, true);
   assert.equal(f.Plugin.settings.key.default, 'shift');
-  assert.deepEqual(
-    f.Plugin.settings.key.options.map((option) => option.value),
-    ['shift', 'alt', 'control', 'meta'],
-  );
+  assert.equal(f.panels.length, 1);
 
   const [firstLine] = source.split('\n', 1);
   assert.ok(firstLine.startsWith('// slick-plugin '));
@@ -365,7 +378,33 @@ test('Shift + Delete deletes through Slack’s thunk and closes the menu', (t) =
   ]);
 });
 
-test('Shift does not change other message actions', (t) => {
+test('accepts an arbitrary key for the menu shortcut', (t) => {
+  const f = fixture(t, { config: { key: '4' } });
+  const { onSelectAction } = f.renderMenu();
+  const context = { channelId: CHANNEL, ts: TS };
+
+  f.window.dispatch('keydown', { key: '4', code: 'Digit4' });
+  assert.equal(onSelectAction(modifiers(null), { id: 'delete_message' }, context), true);
+  assert.deepEqual(f.dispatched, [
+    {
+      name: 'animateAndDeleteMessageApi',
+      args: {
+        channelId: CHANNEL,
+        ts: TS,
+        deleteThread: false,
+        rollupTimestamps: [],
+      },
+    },
+  ]);
+
+  f.window.dispatch('keyup', { key: '4', code: 'Digit4' });
+  const event = modifiers(null);
+  const action = { id: 'delete_message' };
+  assert.equal(onSelectAction(event, action, context), 'delegated');
+  assert.deepEqual(f.calls, [[event, action, context]]);
+});
+
+test('does not change other message actions', (t) => {
   const f = fixture(t);
   const { onSelectAction } = f.renderMenu();
   const event = modifiers('shift');
@@ -518,6 +557,24 @@ test('uses the configured modifier key for menu and quick delete', (t) => {
   assert.equal(f.dispatched.length, 0);
   assert.equal(onSelectAction(modifiers('alt'), action, context), true);
   assert.equal(f.dispatched.length, 1);
+});
+
+test('shows the quick action while an arbitrary key is held', (t) => {
+  const f = fixture(t, { config: { key: '4' } });
+  const context = { channelId: CHANNEL, ts: TS };
+  assert.deepEqual(f.provider(context), []);
+
+  f.window.dispatch('keydown', { key: '4', code: 'Digit4' });
+  assert.equal(f.provider(context).length, 1);
+  f.window.dispatch('pointermove', modifiers(null));
+  assert.equal(f.provider(context).length, 1);
+
+  f.window.dispatch('keyup', { key: '4', code: 'Digit4' });
+  assert.deepEqual(f.provider(context), []);
+  f.window.dispatch('keydown', { key: '!', code: 'Digit4', shiftKey: true });
+  assert.equal(f.provider(context).length, 1);
+  f.window.dispatch('keyup', { key: '!', code: 'Digit4', shiftKey: true });
+  assert.deepEqual(f.provider(context), []);
 });
 
 test('hides the quick action for other people’s messages', (t) => {

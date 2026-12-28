@@ -4,12 +4,106 @@
 
   const DELETE_ACTION = 'delete_message';
   const QUICK_DELETE_ACTION = 'slick_shift_delete';
+  const DEFAULT_KEY = 'shift';
   const QUICK_DELETE_CSS =
     'button[data-qa="slick_shift_delete"], button[data-qa="slick_shift_delete"] svg, button[data-qa="slick_shift_delete"] path { color: var(--dt_color-content-imp) !important; } ' +
     'button[data-qa="slick_shift_delete"] path { fill: var(--dt_color-content-imp) !important; }';
+  const SETTINGS_CSS = `
+    .slick-sd-key-editor { display: flex; flex-direction: column; gap: 8px; padding: 14px 16px; }
+    .slick-sd-key-title { font-weight: 700; font-size: 14px; color: inherit; }
+    .slick-sd-key-hint { margin: 0; color: var(--dt_color-content-sec, #9a9a9a); font-size: 13px; }
+    .slick-sd-key-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .slick-sd-key-button, .slick-sd-key-reset { height: 34px; padding: 0 12px; border-radius: 7px;
+      border: 1px solid var(--dt_color-otl-ter, #fff2); background: none; color: inherit; cursor: pointer; font: inherit; font-size: 13px; }
+    .slick-sd-key-button { display: inline-flex; align-items: center; justify-content: center; min-width: 96px; }
+    .slick-sd-key-button:hover, .slick-sd-key-reset:hover { border-color: var(--dt_color-content-sec, #fff8); }
+    .slick-sd-key-button[data-recording="true"] { border-color: var(--dt_color-content-hgl-1, #1d9bd1);
+      box-shadow: 0 0 0 1px var(--dt_color-content-hgl-1, #1d9bd1); color: var(--dt_color-content-sec, inherit); }
+    .slick-sd-key-button kbd { font: inherit; font-weight: 600; letter-spacing: .3px; }
+  `;
+  const STYLES = QUICK_DELETE_CSS + SETTINGS_CSS;
+  const MODIFIER_KEYS = new Set(['shift', 'alt', 'control', 'meta']);
+  const PUNCTUATION = {
+    BracketLeft: '[',
+    BracketRight: ']',
+    Backslash: '\\',
+    Semicolon: ';',
+    Quote: "'",
+    Comma: ',',
+    Period: '.',
+    Slash: '/',
+    Minus: '-',
+    Equal: '=',
+    Backquote: '`',
+  };
+  const KEY_LABELS = {
+    shift: 'Shift',
+    alt: 'Alt / Option',
+    control: 'Ctrl',
+    meta: 'Cmd / Meta',
+    Space: 'Space',
+    ArrowUp: '↑',
+    ArrowDown: '↓',
+    ArrowLeft: '←',
+    ArrowRight: '→',
+  };
 
-  function resolveModifier(value) {
-    return value === 'alt' || value === 'control' || value === 'meta' ? value : 'shift';
+  function isModifierKey(key) {
+    return MODIFIER_KEYS.has(key);
+  }
+
+  function normalizeKey(value) {
+    if (typeof value !== 'string' || value.length === 0) return '';
+    if (value === ' ' || value === 'Spacebar') return 'Space';
+    if (value === 'OS') return 'meta';
+    const lower = value.toLowerCase();
+    if (isModifierKey(lower)) return lower;
+    return value.length === 1 ? lower : value;
+  }
+
+  function resolveBinding(value) {
+    return normalizeKey(value) || DEFAULT_KEY;
+  }
+
+  function keyFromCode(code) {
+    const letter = /^Key([A-Z])$/.exec(code);
+    if (letter) return letter[1].toLowerCase();
+    const digit = /^(?:Digit|Numpad)([0-9])$/.exec(code);
+    if (digit) return digit[1];
+    if (/^F(?:[1-9]|1[0-9]|2[0-4])$/.test(code)) return code;
+    if (code === 'Space') return 'Space';
+    if (code === 'Enter' || code === 'NumpadEnter') return 'Enter';
+    if (code === 'Tab') return 'Tab';
+    if (code === 'Backspace') return 'Backspace';
+    if (code === 'Delete') return 'Delete';
+    if (code === 'Escape') return 'Escape';
+    if (/^Arrow(?:Up|Down|Left|Right)$/.test(code)) return code;
+    return PUNCTUATION[code] ?? null;
+  }
+
+  function capturedKey(event) {
+    if (
+      event?.key === 'Shift' ||
+      event?.key === 'Control' ||
+      event?.key === 'Alt' ||
+      event?.key === 'Meta' ||
+      event?.key === 'OS'
+    ) {
+      return normalizeKey(event.key);
+    }
+    if (event?.code) {
+      const fromCode = keyFromCode(event.code);
+      if (fromCode) return fromCode;
+    }
+    const normalized = normalizeKey(event?.key);
+    if (!normalized || normalized === 'Unidentified' || normalized === 'Dead' || normalized === 'Process') return null;
+    return normalized;
+  }
+
+  function keyLabel(value) {
+    const binding = resolveBinding(value);
+    if (Object.hasOwn(KEY_LABELS, binding)) return KEY_LABELS[binding];
+    return binding.length === 1 ? binding.toUpperCase() : binding;
   }
 
   function isModifierHeld(event, key) {
@@ -18,6 +112,10 @@
     if (key === 'control') return Boolean(event.ctrlKey);
     if (key === 'meta') return Boolean(event.metaKey);
     return Boolean(event.shiftKey);
+  }
+
+  function isTriggerHeld(event, binding, held) {
+    return isModifierKey(binding) ? isModifierHeld(event, binding) : held;
   }
 
   function isDeleteAction(action) {
@@ -47,6 +145,90 @@
     filter: (type) => typeof type?.prototype?.renderMessageActions === 'function',
   };
 
+  function KeyEditor({ api, initialKey, onError }) {
+    const React = globalThis.React;
+    const [binding, setBinding] = React.useState(() => resolveBinding(initialKey));
+    const [recording, setRecording] = React.useState(false);
+    const buttonRef = React.useRef(null);
+
+    React.useEffect(() => {
+      if (recording) buttonRef.current?.focus?.();
+    }, [recording]);
+
+    const stop = () => setRecording(false);
+    const save = async (next) => {
+      const normalized = resolveBinding(next);
+      const previous = binding;
+      setBinding(normalized);
+      try {
+        await api.settings.set('key', normalized);
+      } catch (error) {
+        setBinding(previous);
+        onError?.(error);
+      }
+    };
+
+    return React.createElement(
+      'div',
+      { className: 'slick-sd-key-editor' },
+      React.createElement('div', { className: 'slick-sd-key-title' }, 'Hold key'),
+      React.createElement(
+        'p',
+        { className: 'slick-sd-key-hint' },
+        'Hold this key to reveal the quick delete button and skip Slack’s delete confirmation.',
+      ),
+      React.createElement(
+        'div',
+        { className: 'slick-sd-key-row' },
+        React.createElement(
+          'button',
+          {
+            ref: buttonRef,
+            type: 'button',
+            className: 'slick-sd-key-button',
+            'data-recording': recording ? 'true' : 'false',
+            'aria-label': recording
+              ? 'Press any key. Escape cancels.'
+              : `Hold key ${keyLabel(binding)}. Press to change.`,
+            onClick: () => setRecording(true),
+            onBlur: stop,
+            onKeyDown: (event) => {
+              if (!recording) return;
+              event.preventDefault();
+              event.stopPropagation();
+              if (event.key === 'Escape') return stop();
+              const next = capturedKey(event.nativeEvent);
+              if (!next) return;
+              stop();
+              void save(next);
+            },
+            onKeyUp: (event) => {
+              if (!recording) return;
+              event.preventDefault();
+              event.stopPropagation();
+            },
+          },
+          recording ? 'Press a key…' : React.createElement('kbd', null, keyLabel(binding)),
+        ),
+        React.createElement(
+          'button',
+          {
+            type: 'button',
+            className: 'slick-sd-key-reset',
+            onClick: () => {
+              stop();
+              void save(DEFAULT_KEY);
+            },
+          },
+          'Reset to Shift',
+        ),
+      ),
+      recording
+        ? React.createElement('p', { className: 'slick-sd-key-hint' }, 'Press any key. Escape cancels.')
+        : null,
+    );
+  }
+
   class ShiftDelete extends SlickPlugin {
     static id = 'ShiftDelete';
     static pluginName = 'Shift Delete';
@@ -57,16 +239,12 @@
     static liveSettings = ['key'];
     static settings = {
       key: {
-        type: 'select',
-        label: 'Modifier key',
-        description: 'Hold this key to reveal the quick delete button and skip the delete confirmation.',
+        type: 'text',
+        label: 'Hold key',
+        description: 'Hold this key to reveal the quick delete button and skip Slack’s delete confirmation.',
         default: 'shift',
-        options: [
-          { value: 'shift', label: 'Shift' },
-          { value: 'alt', label: 'Alt / Option' },
-          { value: 'control', label: 'Ctrl' },
-          { value: 'meta', label: 'Cmd / Meta' },
-        ],
+        hidden: true,
+        maxLength: 64,
       },
     };
     static requiredAPIs = ['members', 'menu', 'redux'];
@@ -80,7 +258,16 @@
       const React = globalThis.React;
       this.watchDocument(document);
       this.api.onDocument((doc) => this.watchDocument(doc));
-      if (typeof this.api.setStyle === 'function') this.api.setStyle(QUICK_DELETE_CSS, 'danger-color');
+      if (typeof this.api.setStyle === 'function') this.api.setStyle(STYLES, 'styles');
+      if (typeof this.api.settings?.panel === 'function') {
+        this.api.settings.panel(() =>
+          React.createElement(KeyEditor, {
+            api: this.api,
+            initialKey: resolveBinding(this.config.key),
+            onError: (error) => this.log('could not save key', error),
+          }),
+        );
+      }
       if (typeof this.api.menu?.addToolbarActions === 'function') {
         this.api.menu.addToolbarActions((context) => this.toolbarActions(context));
         this.api.patchComponent(messageActionsMatcher, (Original) => (props) => {
@@ -96,7 +283,8 @@
         const native = props.onSelectAction;
         const onSelectAction = (event, action, ...rest) => {
           const context = rest[0] ?? {};
-          if (isModifierHeld(event, resolveModifier(this.config.key)) && isDeleteAction(action)) {
+          const binding = resolveBinding(this.config.key);
+          if (isTriggerHeld(event, binding, this.held.get()) && isDeleteAction(action)) {
             const channelId = context.channelId ?? props.channelId;
             const ts = context.ts ?? props.ts;
             if (channelId && ts) {
@@ -206,7 +394,16 @@
       const win = doc.defaultView;
       if (!win) return;
       const sync = (event) => {
-        const next = isModifierHeld(event, resolveModifier(this.config.key));
+        const binding = resolveBinding(this.config.key);
+        let next;
+        if (isModifierKey(binding)) {
+          next = isModifierHeld(event, binding);
+        } else if (event.type === 'keydown' || event.type === 'keyup') {
+          if (capturedKey(event) !== binding) return;
+          next = event.type === 'keydown';
+        } else {
+          return;
+        }
         if (next !== this.held.get()) this.held.set(next);
       };
       const release = () => {
